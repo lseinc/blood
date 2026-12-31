@@ -13,8 +13,25 @@ priv fn sg_local_is_fn(g: blood.cfg.Cfg, local: u32) -> bool {
 
 /// Whether the caller must keep `slot_sigs` and whether it must keep `self_sig`/`group_sigs`
 /// in the oracle for `check_spliced_capture_rows` and drained nested `Op.Closure` walks.
+priv fn sg_has_const_fn(g: blood.cfg.Cfg) -> bool {
+    for op in g.ops.rows {
+        if op is blood.cfg.Op.Pure { dst, scalar: blood.cfg.Scalar.Const { .. }, .. } {
+            let di = blood.Ordinal.index(dst)
+            if di < g.temps.rows.len() && g.type_node(g.temps.rows[di]) is Option.Some(blood.TyNode.Fn { .. }) { return true }
+        }
+    }
+    for cl in g.closures.rows {
+        if sg_has_const_fn(cl.body) { return true }
+    }
+    false
+}
+
 priv fn sg_oracle_keep_flags(g: blood.cfg.Cfg, env: blood.Sigs, slot_sigs: Vec<Option<blood.FactsSig>>, has_closures: bool, has_closure_op: bool) -> (bool, bool) {
     let keep_env = has_closures || has_closure_op || (g.spliced_calls.len() != 0 && g.capture_facts.len() != 0)
+    // A Scalar.Const that produces a TyNode.Fn is judged from the target summary, which lives in
+    // slot_sigs / self_sig / group_sigs. Keep those tables when such an op is present.
+    let const_fn = sg_has_const_fn(g)
+    let keep_env = keep_env || const_fn
     let keep_slots = keep_env || sg_evidence_has_slot_sig(g.evidence, env, slot_sigs) || g.spliced_calls.len() != 0
     (keep_slots, keep_env)
 }

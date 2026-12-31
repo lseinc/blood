@@ -458,9 +458,8 @@ priv fn declared_linear_capture(g: blood.cfg.Cfg, env: blood.Sigs, ty: blood.TyI
 }
 
 /// Whether `ty` is a non-forwarding `TyNode.Closure` (copied by value as a 16-byte `{ code, env }`
-/// pair in task packets). `TyNode.Fn` stays excluded because `fn` values remain outside
-/// `Portable`/`Shareable` crossing checks (`CrossingNode.One` in `types/classify.blood`) and
-/// `CallbackDetached` only traces `TyNode.Closure` formals.
+/// pair in task packets). `TyNode.Fn` stays excluded here because `CallbackDetached` formal
+/// forwarding only traces `TyNode.Closure` formals.
 priv fn cx_detached_closure_ty(g: blood.cfg.Cfg, ty: blood.TyId) -> bool {
     g.type_node(ty) is .Some(.Closure { forwards_fails: false, .. })
 }

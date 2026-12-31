@@ -143,6 +143,24 @@ priv fn impl_slot_bounds(env: blood.Sigs, oracle: CalleeOracle, slot: blood.Slot
 /// Closure IDs address the enclosing graph's flat table, including in a closure's body: `root`
 /// is that graph, the one place every closure's own body is whole (a closure judged as `g`
 /// carries only its direct children).
+/// Unshared `extern service` reached by the target of a `Scalar.Const` that produces a `TyNode.Fn`.
+/// Mirrors the direct-call cases of `sg_closure_unshared`. `Callee.Local` names a local, not a
+/// definition, so it has no `FactsSig` here; source cannot form a `fn` value that way.
+priv fn cx_const_fn_unshared(env: blood.Sigs, oracle: CalleeOracle, target: blood.Callee) -> Option<blood.NominalOrigin> {
+    match target {
+        blood.Callee.Op { slot, .. } => sg_foreign_unshared(env, slot)
+        blood.Callee.Slot { slot } => sg_slot_unshared(oracle.slot_sigs, slot)
+        blood.Callee.SelfRef => if oracle.self_sig is Option.Some { value: cs } { cs.unshared_extern } else { Option.None }
+        blood.Callee.Member { index } => if index.to_u64() < oracle.group_sigs.len() && oracle.group_sigs[index.to_u64()] is Option.Some { value: cs } { cs.unshared_extern } else { Option.None }
+        blood.Callee.Local { .. } => Option.None
+    }
+}
+
+priv fn cx_is_fn_temp(g: blood.cfg.Cfg, dst: blood.cfg.TempId) -> bool {
+    let di = blood.Ordinal.index(dst)
+    di < g.temps.rows.len() && g.type_node(g.temps.rows[di]) is .Some(.Fn)
+}
+
 priv fn cx_needs_check(g: blood.cfg.Cfg, env: blood.Sigs, oracle: CalleeOracle) -> bool {
     for e in g.evidence {
         if e is blood.Evidence.Impl { slot, .. } {
@@ -157,6 +175,8 @@ priv fn cx_needs_check(g: blood.cfg.Cfg, env: blood.Sigs, oracle: CalleeOracle) 
                 // A monomorphic callee taking `f: |u64| -> u64 from {}` has bounds too (`CallbackShareable`).
                 let si = oracle_sig_idx(oracle, i); if si != std.u32.MAX && oracle.summaries[si.to_u64()].slot_bounds.len() != 0 { return true }
             }
+            blood.cfg.Op.Closure { dst, .. } => if cx_is_fn_temp(g, dst) { return true }
+            blood.cfg.Op.Pure { dst, scalar: blood.cfg.Scalar.Const { .. }, .. } => if cx_is_fn_temp(g, dst) { return true }
             _ => ()
         }
     }
@@ -240,6 +260,27 @@ priv fn crossing_body(g: blood.cfg.Cfg, root: blood.cfg.Cfg, owner: blood.cfg.Cf
                             if !cx_meets(g, env, mut m, type_args[b.slot.to_u64()], b.kind, mut bounds)? { diags.push(cx_bound_diag(site, b)); break }
                         }
                     }
+                }
+            }
+            blood.cfg.Op.Pure { dst, scalar: blood.cfg.Scalar.Const { target }, .. } if cx_is_fn_temp(g, dst) => {
+                // Defense in depth: source never materializes a `TyNode.Fn` through `Scalar.Const`
+                // (that scalar names a `const` item, and a `const` cannot hold a function value).
+                // If a hand-built or future CFG does, judge the named target the same way a call is judged.
+                if cx_const_fn_unshared(env, oracle, target) is Option.Some(origin) {
+                    diags.push(cx_worker_diag(site, blood.WorkerViolation.UnsharedExtern { origin }))
+                }
+            }
+            blood.cfg.Op.Closure { dst, closure, .. } if cx_is_fn_temp(g, dst) => {
+                // `TyNode.Fn` values are Portable+Shareable, so an indirect call on a worker
+                // cannot inspect the target's `FactsSig`. Reject forming a `fn(...)` value whose
+                // body reaches an unshared `extern service`.
+                let cl_seen = Vec.filled(root.closures.rows.len(), 0u8)
+                let cl_memo = Vec.filled(root.closures.rows.len(), Option<blood.NominalOrigin>.None)
+                let unshared = try {
+                    sg_closure_unshared(root, env, oracle, closure, mut cl_seen, mut cl_memo, i.to_u32())?
+                } catch { gap => fail gap.with_fallback_site(own_point_site(g, .BeforeOp { op })) }
+                if unshared is Option.Some(origin) {
+                    diags.push(cx_worker_diag(site, blood.WorkerViolation.UnsharedExtern { origin }))
                 }
             }
             _ => ()
