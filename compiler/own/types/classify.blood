@@ -25,6 +25,12 @@ priv fn stack_index_of(stack: Vec<StackFrame>, id: u32, q: CrossingQ) -> Option<
 /// is both and `buf<T>` is what its `T` is. Plain `fn(...)` values (`TyNode.Fn`) are
 /// capture-free, ambient-service-free `{ code, null }` pointers, and `crossing_body` rejects
 /// forming one that reaches an unshared `extern service`, so `TyNode.Fn` is `Portable + Shareable + Scoped`.
+/// A named `fn` used as a value is not a `Scalar.Const`: the checker wraps it in a lifted
+/// zero-capture `Op.Closure` (`call_named_fn_stored`), and refuses the wrap when the named `fn`
+/// declares `needs { ... }`. `Scalar.Const` is only emitted for a `SigNode.Const`, and a `const`
+/// initializer cannot be a function value, so that op never produces a `TyNode.Fn`.
+/// Hot reload is separate: `std.Storable` excludes `TyNode.Fn` on purpose, because a stored code
+/// pointer still names the image that built it (see `compiler/check/call/type_rule.blood`).
 @derive(Copy)
 priv enum CrossingNode { Missing, Zero, One, Ref { elem: blood.TyId }, Param { index: u32 }, Guard { elem: blood.TyId }, Elem { elem: blood.TyId }, Tuple { len: u64 }, Nominal }
 

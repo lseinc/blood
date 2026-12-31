@@ -4160,3 +4160,38 @@ test "TyNode.Fn is Portable+Shareable+Scoped and rejects unshared_extern bodies"
     let ook = build_callee_oracle(g_ok, env, mut dok, slot_sigs, .None, [])?
     assert crossing_judge(g_ok, env, dok, ook)?.diags.len() == 0
 }
+
+
+test "Scalar.Const producing a TyNode.Fn is judged like a named call for unshared_extern" {
+    let word = blood.TyNode.Int { signed: false, bits: 64 }
+    let p0 = blood.SigParam { binder: .View, ty: sct_ty(0) }
+    let fn_ty = blood.TyNode.Fn { params: [p0], ret: sct_ty(0) }
+    let dh = blood.zero_hash()
+    let bad_fn_sig = blood.Sig {
+        hash: dh, generics: [], types: blood.Types { nodes: [word.clone()] },
+        node: blood.SigNode.Fn { params: [], ret: sct_ty(0), needs: [], fails: [], has_requires: false, intrinsic: .None, inline: false, budget: .None, from: [] },
+    }
+    let env = blood.Sigs {
+        slot: [0u32, 1u32], defs: [dh, dh], sigs: [bad_fn_sig.clone(), bad_fn_sig], edges: [[], []],
+        names: ["app.other", "app.bad_extern"],
+    }
+    let bad_sigs: Vec<Option<blood.FactsSig>> = [Option.None, Option.Some { value: sct_facts_sig(true, []) }]
+    let ok_sigs: Vec<Option<blood.FactsSig>> = [Option.None, Option.Some { value: sct_facts_sig(false, []) }]
+    let cst = blood.cfg.Op.Pure { dst: blood.Ordinal.of(0), scalar: blood.cfg.Scalar.Const { target: blood.Callee.Slot { slot: 1 } }, args: [], traps: false }
+    let g_bad = sct_cfg([word.clone(), fn_ty.clone()], [1], [cst.clone()], 0)
+    let db = build_body_domains(g_bad, env)?
+    let ob = build_callee_oracle(g_bad, env, mut db, bad_sigs, .None, [])?
+    assert sct_worker_is(crossing_judge(g_bad, env, db, ob)?, blood.WorkerViolation.UnsharedExtern { origin: SCT_UNSHARED_ORIGIN })
+
+    let g_ok = sct_cfg([word.clone(), fn_ty.clone()], [1], [cst], 0)
+    let dok = build_body_domains(g_ok, env)?
+    let ook = build_callee_oracle(g_ok, env, mut dok, ok_sigs, .None, [])?
+    assert crossing_judge(g_ok, env, dok, ook)?.diags.len() == 0
+
+    // A const that is not a fn value stays accepted even when its slot is unshared.
+    let cst_word = blood.cfg.Op.Pure { dst: blood.Ordinal.of(0), scalar: blood.cfg.Scalar.Const { target: blood.Callee.Slot { slot: 1 } }, args: [], traps: false }
+    let g_word = sct_cfg([word.clone()], [0], [cst_word], 0)
+    let dw = build_body_domains(g_word, env)?
+    let ow = build_callee_oracle(g_word, env, mut dw, [Option.None, Option.Some { value: sct_facts_sig(true, []) }], .None, [])?
+    assert crossing_judge(g_word, env, dw, ow)?.diags.len() == 0
+}
