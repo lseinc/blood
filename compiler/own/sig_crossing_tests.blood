@@ -963,8 +963,11 @@ test "only concrete callback views get a scoped proof; borrowed generic slots ke
         assert open.slot_bounds.len() == 1
         assert open.slot_bounds[0].slot == 0 && open.slot_bounds[0].kind is .Shareable
     }
-    // A closure, a function and (Handle, [T]) are all refused, even by view.
-    for ty in [2u64, 7u64, 9u64] {
+    // Plain `fn(...)` values (ty 7) are Portable+Shareable+Scoped, so view capture is accepted.
+    let fn_cap = sct_call_runner_cb(false, .Some(7u64), .View, body.clone())?
+    assert fn_cap.diags.len() == 0 && fn_cap.slot_bounds.len() == 0
+    // A capturing closure (ty 2) and (Handle, [T]) (ty 9) are still refused, even by view.
+    for ty in [2u64, 9u64] {
         assert sct_worker_is(sct_call_runner_cb(false, .Some(ty), .View, body.clone())?, .CaptureNotPortable)
     }
     for mode in [blood.Binder.Move, blood.Binder.Mut] {
@@ -3968,4 +3971,68 @@ test "cx_spawn: ForkPublish checks payload portability and requires one type arg
         }
         assert is_mal
     }
+}
+
+
+test "TyNode.Fn is Portable+Shareable+Scoped and rejects unshared_extern bodies" {
+    let word = blood.TyNode.Int { signed: false, bits: 64 }
+    let p0 = blood.SigParam { binder: .View, ty: sct_ty(0) }
+    let fn_ty = blood.TyNode.Fn { params: [p0.clone()], ret: sct_ty(0) }
+    let cl_ty = blood.TyNode.Closure { params: [p0], ret: sct_ty(0), forwards_fails: false }
+    let dh = blood.zero_hash()
+    let struct_sig = blood.Sig {
+        hash: dh, generics: [], types: blood.Types { nodes: [word.clone(), fn_ty.clone()] },
+        node: blood.SigNode.Struct {
+            origin: blood.NominalOrigin { a: 76, b: 1 }, ownership: .Affine,
+            fields: [blood.SigField { name: "f", ty: sct_ty(1), has_default: false, private: false }],
+        },
+    }
+    let bad_fn_sig = blood.Sig {
+        hash: dh, generics: [], types: blood.Types { nodes: [word.clone()] },
+        node: blood.SigNode.Fn { params: [], ret: sct_ty(0), needs: [], fails: [], has_requires: false, intrinsic: .None, inline: false, budget: .None, from: [] },
+    }
+    let env = blood.Sigs {
+        slot: [0u32, 1u32], defs: [dh, dh], sigs: [struct_sig, bad_fn_sig], edges: [[], []],
+        names: ["app.Stage", "app.bad_extern"],
+    }
+    // 0: u64, 1: fn(u64) -> u64, 2: |u64| -> u64, 3: Stage { f: fn(u64) -> u64 }, 4: buf<fn(u64) -> u64>
+    let types = blood.Types {
+        nodes: [
+            word.clone(), fn_ty.clone(), cl_ty,
+            blood.TyNode.Named { slot: blood.SlotPath { slots: [0] }, args: [] },
+            blood.TyNode.Buf { elem: sct_ty(1) },
+        ],
+    }
+    let m = type_memo_new()
+    for q in [CrossingQ.Portable, CrossingQ.Shareable, CrossingQ.Scoped] {
+        for ti in [1u64, 3u64, 4u64] {
+            let b: Vec<blood.SlotBound> = []
+            assert collect_crossing_in(dh, types, env, mut m, sct_ty(ti), q, 0, mut b)? && b.len() == 0
+        }
+        // Capturing closures remain non-Portable, non-Shareable, non-Scoped.
+        let b_cl: Vec<blood.SlotBound> = []
+        assert !collect_crossing_in(dh, types, env, mut m, sct_ty(2), q, 0, mut b_cl)?
+    }
+
+    // Mutably capturing a `fn(...)` inside a parallel callback is still refused.
+    assert sct_worker_is(sct_call_runner_cb(false, .Some(7u64), .Mut, blood.cfg.Cfg { entry: blood.Ordinal.of(0) })?, .CaptureNotPortable)
+
+    // Forming a `fn(...)` value whose body calls an unshared_extern function is rejected.
+    let mk_fn = blood.cfg.Op.Closure { dst: blood.Ordinal.of(0), closure: blood.Ordinal.of(0), captures: [] }
+    let g_bad = sct_cfg([word.clone(), fn_ty.clone()], [1], [mk_fn.clone()], 0)
+    let bad_call = blood.cfg.Op.Call { dst: blood.Ordinal.of(0), callee: blood.Callee.Slot { slot: 1 }, args: [], type_args: [], evidence: [], conventions: [] }
+    blood.Column.append(mut g_bad.closures, blood.cfg.CfgClosure { params: [], captures: [], capture_modes: [], ret: sct_ty(0), body: sct_cfg([word.clone()], [0], [bad_call], 0) })
+    let bad_summary = sct_facts_sig(true, [])
+    let slot_sigs: Vec<Option<blood.FactsSig>> = [Option.None, Option.Some { value: bad_summary }]
+    let db = build_body_domains(g_bad, env)?
+    let ob = build_callee_oracle(g_bad, env, mut db, slot_sigs, .None, [])?
+    assert sct_worker_is(crossing_judge(g_bad, env, db, ob)?, blood.WorkerViolation.UnsharedExtern { origin: SCT_UNSHARED_ORIGIN })
+
+    // Forming a pure `fn(...)` value (no unshared_extern) is accepted.
+    let g_ok = sct_cfg([word.clone(), fn_ty], [1], [mk_fn], 0)
+    let pure_lit = blood.cfg.Op.Pure { dst: blood.Ordinal.of(0), scalar: blood.cfg.Scalar.Lit { bits: 42 }, args: [], traps: false }
+    blood.Column.append(mut g_ok.closures, blood.cfg.CfgClosure { params: [], captures: [], capture_modes: [], ret: sct_ty(0), body: sct_cfg([word], [0], [pure_lit], 0) })
+    let dok = build_body_domains(g_ok, env)?
+    let ook = build_callee_oracle(g_ok, env, mut dok, slot_sigs, .None, [])?
+    assert crossing_judge(g_ok, env, dok, ook)?.diags.len() == 0
 }

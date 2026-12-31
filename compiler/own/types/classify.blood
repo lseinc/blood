@@ -22,7 +22,9 @@ priv fn stack_index_of(stack: Vec<StackFrame>, id: u32, q: CrossingQ) -> Option<
 /// generic `SlotBound`s into `bounds`. Since b1885 a `str` and a `buf<T>` are 24 headerless
 /// bytes with no count to race: moving one hands its block over whole, and threads viewing one
 /// at once only read it (a slice of it is a new borrowed value, a copy a new block), so `str`
-/// is both and `buf<T>` is what its `T` is.
+/// is both and `buf<T>` is what its `T` is. Plain `fn(...)` values (`TyNode.Fn`) are
+/// capture-free, ambient-service-free `{ code, null }` pointers, and `crossing_body` rejects
+/// forming one that reaches an unshared `extern service`, so `TyNode.Fn` is `Portable + Shareable + Scoped`.
 @derive(Copy)
 priv enum CrossingNode { Missing, Zero, One, Ref { elem: blood.TyId }, Param { index: u32 }, Guard { elem: blood.TyId }, Elem { elem: blood.TyId }, Tuple { len: u64 }, Nominal }
 
@@ -30,8 +32,8 @@ priv enum CrossingNode { Missing, Zero, One, Ref { elem: blood.TyId }, Param { i
 priv fn tm_crossing_node(nodes: Vec<blood.TyNode>, i: u64) -> CrossingNode {
     if i >= nodes.len() { return CrossingNode.Missing }
     match nodes[i] {
-        blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float | blood.TyNode.Str => CrossingNode.Zero
-        blood.TyNode.Mut | blood.TyNode.Fn | blood.TyNode.Closure => CrossingNode.One
+        blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float | blood.TyNode.Str | blood.TyNode.Fn => CrossingNode.Zero
+        blood.TyNode.Mut | blood.TyNode.Closure => CrossingNode.One
         blood.TyNode.View { elem } | blood.TyNode.Slice { elem } => CrossingNode.Ref { elem }
         blood.TyNode.Param { index } => CrossingNode.Param { index }
         blood.TyNode.Buf { elem } => CrossingNode.Guard { elem }
